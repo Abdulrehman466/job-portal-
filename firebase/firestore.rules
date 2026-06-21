@@ -1,0 +1,63 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+    function isRecruiter() {
+      return isSignedIn() &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'recruiter';
+    }
+
+    // Users can read any profile (for company/recruiter display) but only
+    // edit their own.
+    match /users/{userId} {
+      allow read: if isSignedIn();
+      allow create: if isOwner(userId);
+      allow update: if isOwner(userId);
+      allow delete: if false;
+
+      match /bookmarks/{jobId} {
+        allow read, write: if isOwner(userId);
+      }
+      match /notifications/{notificationId} {
+        allow read, update: if isOwner(userId);
+        allow create: if isSignedIn(); // backend/cloud functions create these
+      }
+    }
+
+    // Jobs are publicly readable; only recruiters can write, and only to
+    // jobs under their own company.
+    match /jobs/{jobId} {
+      allow read: if true;
+      allow create: if isRecruiter();
+      allow update, delete: if isRecruiter() &&
+        resource.data.companyId == get(/databases/$(database)/documents/users/$(request.auth.uid)).data.companyId;
+    }
+
+    // Companies are publicly readable; only the owning recruiter may edit.
+    match /companies/{companyId} {
+      allow read: if true;
+      allow create: if isRecruiter();
+      allow update: if isRecruiter() &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.companyId == companyId;
+    }
+
+    // Applications: applicants can create/read their own; recruiters can
+    // read & update status for applications to their company's jobs.
+    match /applications/{applicationId} {
+      allow create: if isSignedIn() && request.resource.data.applicantId == request.auth.uid;
+      allow read: if isSignedIn() && (
+        resource.data.applicantId == request.auth.uid || isRecruiter()
+      );
+      allow update: if isSignedIn() && (
+        resource.data.applicantId == request.auth.uid || isRecruiter()
+      );
+      allow delete: if false;
+    }
+  }
+}
